@@ -19,24 +19,23 @@ the wipe-side counterpart that touches both stores.
 from __future__ import annotations
 
 import psycopg2
+from contextlib import closing
 
 def migrate(pg_kwargs: dict) -> None:
-    # התחברות למסד הנתונים
-    conn = psycopg2.connect(**pg_kwargs)
-    try:
+    # Use contextlib.closing to automatically close the connection when done
+    with closing(psycopg2.connect(**pg_kwargs)) as conn:
         with conn.cursor() as cur:
-            # יצירת הטבלה. המפתח הראשי (Primary Key) מבטיח שכל שילוב של 
-            # יום, שעה ואזור יופיע רק פעם אחת.
+            # 1. Added NUMERIC(10,2) for financial data
+            # 2. PK creates an automatic index optimizing queries by date & hour
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS hourly_revenue (
                     pickup_date DATE,
                     pickup_hour INTEGER,
                     pickup_zone INTEGER,
-                    total_revenue NUMERIC,
+                    total_revenue NUMERIC(10, 2),
                     PRIMARY KEY (pickup_date, pickup_hour, pickup_zone)
                 );
             """)
-        conn.commit()
-    finally:
-        conn.close()
+            conn.commit()
+            
     print("Migration: Table 'hourly_revenue' is ready.")

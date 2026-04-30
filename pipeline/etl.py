@@ -27,11 +27,11 @@ See `stages/02-incremental-ingest/`, `stages/03-etl-analyst-store/`, and
 from __future__ import annotations
 
 import os
-
 import shutil
+import psycopg2
+from contextlib import closing
 
 from pyspark.sql import SparkSession
-
 from pyspark.sql import functions as F
 
 
@@ -71,19 +71,37 @@ def run_etl(
           .withColumnRenamed("PULocationID", "pickup_zone")
     )
     
-    # Write aggregated data to Postgres Analyst Store
+    # Write aggregated data to a STAGING table in Postgres (Overwrite mode)
     pg = connections["postgres"]
     jdbc_url = pg.get("url") or f"jdbc:postgresql://{pg.get('host', 'spark-postgres')}:{pg.get('port', 5432)}/{pg.get('dbname', 'taxi')}"
     
     (agg_df.write
         .format("jdbc")
         .option("url", jdbc_url)
-        .option("dbtable", "hourly_revenue") 
+        .option("dbtable", "staging_hourly_revenue") 
         .option("user", pg["user"])
         .option("password", pg.get("password", "spark"))
         .option("driver", pg.get("driver", "org.postgresql.Driver"))
-        .mode("append") 
+        .mode("overwrite") 
         .save())
+    
+    # Perform UPSERT from staging table to the main hourly_revenue table
+    with closing(psycopg2.connect(
+        host=pg.get("host", "spark-postgres"),
+        port=pg.get("port", 5432),
+        dbname=pg.get("dbname", "taxi"),
+        user=pg["user"],
+        password=pg.get("password", "spark")
+    )) as conn:
+        with conn.cursor() as cur:
+            cur.execute("""
+                INSERT INTO hourly_revenue (pickup_date, pickup_hour, pickup_zone, total_revenue)
+                SELECT pickup_date, pickup_hour, pickup_zone, total_revenue
+                FROM staging_hourly_revenue
+                ON CONFLICT (pickup_date, pickup_hour, pickup_zone)
+                DO UPDATE SET total_revenue = EXCLUDED.total_revenue;
+            """)
+            conn.commit()
     
     # Clean up: Move processed files to 'archive'
     os.makedirs(paths["archive"], exist_ok=True)
