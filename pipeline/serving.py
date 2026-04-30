@@ -11,8 +11,11 @@ env vars via fixtures.
 """
 from __future__ import annotations
 
+import os
 import psycopg2
+import redis
 from pipeline.config import postgres_kwargs
+
 
 def total_revenue(d: str, h: int) -> float:
     # 1. Get database connection settings
@@ -38,4 +41,15 @@ def total_revenue(d: str, h: int) -> float:
 
 
 def avg_revenue(h: int) -> float:
-    raise NotImplementedError("Stage 4: implement avg_revenue — see stages/04-backend-serving/")
+    # 1. Get Redis connection settings directly from the environment
+    redis_host = os.environ.get("REDIS_HOST", "spark-redis")
+    redis_port = int(os.environ.get("REDIS_PORT", 6379))
+    
+    # 2. Connect to Redis
+    r = redis.Redis(host=redis_host, port=redis_port)
+    
+    # 3. Fetch the pre-computed average for the given hour
+    result = r.get(f"avg_revenue:{h}")
+    
+    # 4. Return the result as a float (if None, return 0.0)
+    return float(result) if result is not None else 0.0

@@ -29,6 +29,7 @@ from __future__ import annotations
 import os
 import shutil
 import psycopg2
+import redis
 from contextlib import closing
 
 from pyspark.sql import SparkSession
@@ -102,6 +103,26 @@ def run_etl(
                 DO UPDATE SET total_revenue = EXCLUDED.total_revenue;
             """)
             conn.commit()
+            
+            # STAGE 4: Recompute averages and fetch from Postgres 
+            # First sum all zones per day+hour, then average across days for that hour
+            cur.execute("""
+                WITH daily_hourly_totals AS (
+                    SELECT pickup_date, pickup_hour, SUM(total_revenue) AS total_for_hour
+                    FROM hourly_revenue
+                    GROUP BY pickup_date, pickup_hour
+                )
+                SELECT pickup_hour, AVG(total_for_hour)
+                FROM daily_hourly_totals
+                GROUP BY pickup_hour;
+            """)
+            averages = cur.fetchall()
+
+    # STAGE 4: Write the pre-computed averages to Redis 
+    r = redis.Redis(**connections["redis"])
+    for hour, avg_rev in averages:
+        # Save to Redis with the key expected in serving.py
+        r.set(f"avg_revenue:{hour}", float(avg_rev))
     
     # Clean up: Move processed files to 'archive'
     os.makedirs(paths["archive"], exist_ok=True)
